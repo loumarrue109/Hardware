@@ -35,7 +35,7 @@ class MFC:
             channel=self.channel,
         )
 
-        self.capacity = 1000.0
+        self.capacity = 500.00
         self.unit = "mln/min"
         try:
             capacity = self.get_capacity()
