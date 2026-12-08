@@ -6,7 +6,8 @@
 import tkinter as tk
 
 from co2_sensor import CO2Sensor
-from config import load_config, make_co2_sensor, make_mfc, make_pressure_sensor, make_pump, make_valve
+from config import (load_config, make_co2_sensor, make_mfc, make_mfc2, make_mfc3,
+                    make_pressure_sensor, make_pump, make_valve)
 from dashboard import Dashboard, connect
 
 
@@ -19,13 +20,17 @@ def main():
     valve_num_positions = valve_cfg.num_positions if valve_cfg else 16
 
     mfc, mfc_err = connect(make_mfc)
+    mfc2, mfc2_err = connect(make_mfc2)
+    mfc3, mfc3_err = connect(make_mfc3)
     sensor, sensor_err = connect(make_pressure_sensor)
     pump, pump_err = connect(make_pump)
     co2, co2_err = connect(make_co2_sensor)
 
     for name, err in (
         ("Valve", valve_err),
-        ("MFC", mfc_err),
+        ("MFC1", mfc_err),
+        ("MFC2", mfc2_err),
+        ("MFC3 (end)", mfc3_err),
         ("Pressure sensor", sensor_err),
         ("Pump", pump_err),
         ("CO2 sensor", co2_err),
@@ -59,6 +64,8 @@ def main():
         root,
         valve=valve,
         mfc=mfc,
+        mfc2=mfc2,
+        mfc3=mfc3,
         pressure_sensor=sensor,
         pump=pump,
         co2=co2,

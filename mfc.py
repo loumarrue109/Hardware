@@ -5,7 +5,7 @@ import propar
 class MFC:
     """
     EL FLOW Prestige FG201CV Mass Flow Controller
-    MFC is configured for 0–1000 mln/min
+    MFC is configured for 0–500 mln/min
 
     Main functions:
         get_flow()        - Read the current measured flow.
@@ -45,7 +45,7 @@ class MFC:
             pass
 
     def get_serial(self):
-        """Read serial number"""
+        """Read serial number."""
         serial = self.instrument.readParameter(1)
         return serial.strip("\x07")
 

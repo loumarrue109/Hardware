@@ -37,9 +37,21 @@ def make_valve(path=_CONFIG_PATH):
 
 
 def make_mfc(path=_CONFIG_PATH):
-    """Open an MFC from the ``[mfc]`` section."""
+    """Open the primary MFC from the ``[mfc]`` section."""
     from mfc import MFC
     return MFC(**load_config(path).get("mfc", {}))
+
+
+def make_mfc2(path=_CONFIG_PATH):
+    """Open the second MFC from the ``[mfc2]`` section."""
+    from mfc import MFC
+    return MFC(**load_config(path).get("mfc2", {}))
+
+
+def make_mfc3(path=_CONFIG_PATH):
+    """Open the third MFC from the ``[mfc3]`` section."""
+    from mfc import MFC
+    return MFC(**load_config(path).get("mfc3", {}))
 
 
 def make_pressure_sensor(path=_CONFIG_PATH):

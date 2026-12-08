@@ -40,6 +40,42 @@ def _fmt(value, unit=""):
         return f"{value} {unit}".strip()
 
 
+class EnlargedPlotWindow:
+    """A large live window showing one of the rolling MFC flow plots."""
+
+    def __init__(self, master, trace, title):
+        self.trace = trace
+        self.win = tk.Toplevel(master)
+        self.win.title(title)
+        self.win.geometry("960x480")
+        self.win.configure(bg=BG)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+        self.canvas = tk.Canvas(self.win, bg=PANEL_BG, highlightthickness=0)
+        self.canvas.pack(fill="both", expand=True, padx=6, pady=6)
+        self.win.bind("<Configure>", lambda e: self.redraw())
+        self._after_id = self.win.after(1000, self._poll)
+
+    def redraw(self):
+        try:
+            self.trace(self.canvas)
+        except Exception:
+            pass
+
+    def _poll(self):
+        if not self.win.winfo_exists():
+            return
+        self.redraw()
+        self._after_id = self.win.after(1000, self._poll)
+
+    def close(self):
+        try:
+            if self.win.winfo_exists():
+                self.win.after_cancel(self._after_id)
+                self.win.destroy()
+        except Exception:
+            pass
+
+
 class Dashboard:
     """
     Local control dashboard for sampler hardware
@@ -58,11 +94,17 @@ class Dashboard:
         co2_log_window=60.0,
         co2_log_fields=(),
         co2_log_mode="average",
+        mfc2=None,
+        mfc3=None,
     ):
         self.root = root
         self.root.title("Abbey ROAD (Remote Observation & Aquistion Dashboard)")
-        self.root.geometry("1080x680")
-        self.root.minsize(900, 560)
+        screen_w = self.root.winfo_screenwidth()
+        screen_h = self.root.winfo_screenheight()
+        width = min(1360, screen_w - 20)
+        height = min(860, screen_h - 80)
+        self.root.geometry(f"{width}x{height}")
+        self.root.minsize(min(1000, width), min(560, height))
         self.root.configure(bg=BG)
         self._setup_style()
 
@@ -73,6 +115,8 @@ class Dashboard:
 
         self.valve = valve
         self.mfc = mfc
+        self.mfc2 = mfc2
+        self.mfc3 = mfc3
         self.sensor = pressure_sensor
         self.pump = pump
         self.co2 = co2
@@ -85,7 +129,12 @@ class Dashboard:
         self._co2_recorder = None
         self._co2_log_full = None
         self._co2_history = collections.deque(maxlen=1800)  # ~30 min at 1 Hz
+        self._mfc_history = collections.deque(maxlen=1800)
+        self._mfc2_history = collections.deque(maxlen=1800)
+        self._mfc3_history = collections.deque(maxlen=1800)
+        self._pressure_history = collections.deque(maxlen=1800)
         self._last_graph_draw = 0.0
+        self._enlarged_windows = []
         self._calib_ppm = None
         self._calib_buttons = {}
         self._pump_state = "OFF"
@@ -94,7 +143,9 @@ class Dashboard:
 
         for name, device in (
             ("Valve", self.valve),
-            ("MFC", self.mfc),
+            ("MFC1", self.mfc),
+            ("MFC2", self.mfc2),
+            ("MFC3 (end)", self.mfc3),
             ("Pressure sensor", self.sensor),
             ("Pump", self.pump),
             ("CO2 sensor", self.co2),
@@ -165,6 +216,19 @@ class Dashboard:
         self._var_unit = tk.StringVar(value="—")
         self._var_flow = tk.StringVar(value="—")
         self._var_setpoint = tk.StringVar(value="—")
+
+        self._var_serial2 = tk.StringVar(value="—")
+        self._var_capacity2 = tk.StringVar(value="—")
+        self._var_unit2 = tk.StringVar(value="—")
+        self._var_flow2 = tk.StringVar(value="—")
+        self._var_setpoint2 = tk.StringVar(value="—")
+
+        self._var_serial3 = tk.StringVar(value="—")
+        self._var_capacity3 = tk.StringVar(value="—")
+        self._var_unit3 = tk.StringVar(value="—")
+        self._var_flow3 = tk.StringVar(value="—")
+        self._var_setpoint3 = tk.StringVar(value="—")
+
         self._var_pressure = tk.StringVar(value="—")
         self._var_firmware = tk.StringVar(value="—")
         self._var_pump = tk.StringVar(value="OFF")
@@ -175,10 +239,16 @@ class Dashboard:
         self._var_calib_state = tk.StringVar(value="Calib: none")
         self._var_status = tk.StringVar(value="Ready")
         self._var_set_entry = tk.StringVar(value="0")
+        self._var_set_entry2 = tk.StringVar(value="0")
+        self._var_set_entry3 = tk.StringVar(value="0")
         self._var_valve_entry = tk.StringVar(value="1")
 
         self._set_flow_button = None
         self._stop_flow_button = None
+        self._set_flow_button2 = None
+        self._stop_flow_button2 = None
+        self._set_flow_button3 = None
+        self._stop_flow_button3 = None
         self._valve_go_button = None
         self._valve_home_button = None
 
@@ -188,50 +258,155 @@ class Dashboard:
             font=("Helvetica", 16, "bold"),
             bg=BG,
             fg=FG,
-        ).grid(row=0, column=0, columnspan=4, pady=(10, 5))
+        ).grid(row=0, column=0, columnspan=6, pady=(10, 5))
 
-        content = ttk.Frame(self.root, style="Dashboard.TFrame")
-        content.grid(row=1, column=0, columnspan=4, sticky="nsew", padx=10)
-        content.columnconfigure((0, 1, 2, 3), weight=1, uniform="panel")
+        # scrollable middle area so nothing is hidden on small screens
+        self._scroll_canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
+        self._scroll_canvas.grid(row=1, column=0, columnspan=6, sticky="nsew",
+                                 padx=(10, 0), pady=(5, 0))
+        scrollbar = ttk.Scrollbar(self.root, orient="vertical",
+                                  command=self._scroll_canvas.yview)
+        scrollbar.grid(row=1, column=6, sticky="ns")
+        self._scroll_canvas.configure(yscrollcommand=scrollbar.set)
+
+        inner = ttk.Frame(self._scroll_canvas, style="Dashboard.TFrame")
+        inner_id = self._scroll_canvas.create_window((0, 0), window=inner,
+                                                     anchor="nw")
+        inner.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.configure(
+                scrollregion=self._scroll_canvas.bbox("all")
+            ),
+        )
+        self._scroll_canvas.bind(
+            "<Configure>",
+            lambda e: self._scroll_canvas.itemconfigure(inner_id, width=e.width),
+        )
+        for button in (4, 5):
+            self._scroll_canvas.bind(
+                f"<Button-{button}>",
+                lambda e: self._scroll_canvas.yview_scroll(
+                    -1 if e.num == 4 else 1, "units"
+                ),
+            )
+        self._scroll_canvas.bind_all("<MouseWheel>",
+                                     lambda e: self._scroll_canvas.yview_scroll(
+                                         -1 * (e.delta // 120), "units"
+                                     ))
+
+        content = ttk.Frame(inner, style="Dashboard.TFrame")
+        content.pack(fill="both", expand=True)
+        content.columnconfigure((0, 1, 2, 3, 4, 5), weight=1, uniform="panel")
         content.rowconfigure(0, weight=1)
 
         mfc_frame = ttk.LabelFrame(
-            content, text="Mass Flow Controller (MFC)",
-            style="Dashboard.TLabelframe",
+            content, text="MFC1", style="Dashboard.TLabelframe",
         )
         mfc_frame.grid(row=0, column=0, sticky="nsew", padx=(0, 10))
-        self._build_mfc_panel(mfc_frame)
+        self._build_mfc_panel(mfc_frame, "", self._on_set_flow)
+
+        mfc2_frame = ttk.LabelFrame(
+            content, text="MFC2", style="Dashboard.TLabelframe"
+        )
+        mfc2_frame.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
+        if self.mfc2 is not None:
+            self._build_mfc_panel(mfc2_frame, "2", self._on_set_flow2)
+        else:
+            tk.Label(mfc2_frame, text="not connected", bg=PANEL_BG, fg=FG_DIM
+                     ).pack(padx=8, pady=8)
+
+        mfc3_frame = ttk.LabelFrame(
+            content, text="MFC3 (end)", style="Dashboard.TLabelframe"
+        )
+        mfc3_frame.grid(row=0, column=2, sticky="nsew", padx=(0, 10))
+        if self.mfc3 is not None:
+            self._build_mfc_panel(mfc3_frame, "3", self._on_set_flow3)
+        else:
+            tk.Label(mfc3_frame, text="not connected", bg=PANEL_BG, fg=FG_DIM
+                     ).pack(padx=8, pady=8)
 
         pump_frame = ttk.LabelFrame(
             content, text="Pump", style="Dashboard.TLabelframe"
         )
-        pump_frame.grid(row=0, column=1, sticky="nsew", padx=(0, 10))
+        pump_frame.grid(row=0, column=3, sticky="nsew", padx=(0, 10))
         self._build_pump_panel(pump_frame)
 
         sensor_frame = ttk.LabelFrame(
             content, text="Pressure Sensor", style="Dashboard.TLabelframe"
         )
-        sensor_frame.grid(row=0, column=2, sticky="nsew", padx=(0, 10))
+        sensor_frame.grid(row=0, column=4, sticky="nsew", padx=(0, 10))
         self._build_sensor_panel(sensor_frame)
 
         valve_frame = ttk.LabelFrame(
             content, text="Valve (EUTA)", style="Dashboard.TLabelframe"
         )
-        valve_frame.grid(row=0, column=3, sticky="nsew")
+        valve_frame.grid(row=0, column=5, sticky="nsew")
         self._build_valve_panel(valve_frame)
 
         co2_frame = ttk.LabelFrame(
             content, text="CO2 Sensor (GMP343)", style="Dashboard.TLabelframe"
         )
-        co2_frame.grid(row=1, column=0, columnspan=4, sticky="nsew", pady=(10, 0))
+        co2_frame.grid(row=1, column=0, columnspan=6, sticky="nsew", pady=(10, 0))
         self._build_co2_panel(co2_frame)
 
-        graph_frame = ttk.LabelFrame(
-            self.root, text="CO2 — last 30 min", style="Dashboard.TLabelframe"
+        self._trend_plots = []  # (canvas, history, color, title) for drawing + enlarge
+        plot_specs = (
+            ("MFC1 flow", self._mfc_history, "#7ab8ff"),
+            ("MFC2 flow", self._mfc2_history, "#8fd694"),
+            ("MFC3 (end) flow", self._mfc3_history, "#f2a25c"),
         )
-        graph_frame.grid(row=2, column=0, columnspan=4, sticky="nsew", padx=10, pady=(10, 0))
+        for plot_idx, (title, history, color) in enumerate(plot_specs):
+            plot_frame = ttk.LabelFrame(
+                content, text=title, style="Dashboard.TLabelframe"
+            )
+            plot_frame.grid(row=2, column=plot_idx * 2, columnspan=2,
+                            sticky="nsew", padx=(0, 10) if plot_idx < 2 else (0, 0),
+                            pady=(10, 0))
+            canvas = tk.Canvas(
+                plot_frame, bg=PANEL_BG, height=100, highlightthickness=0
+            )
+            canvas.pack(fill="both", expand=True, padx=4, pady=(4, 0))
+            buttons = ttk.Frame(plot_frame, style="Dashboard.TFrame")
+            buttons.pack(fill="x", padx=4, pady=2)
+            ttk.Button(
+                buttons, text="Enlarge", style="Dashboard.TButton",
+                command=lambda i=plot_idx: self._open_enlarged(i),
+            ).pack(side="left")
+            canvas.bind(
+                "<Configure>",
+                lambda e, c=canvas, h=history, col=color: self._draw_mfc_trace(c, h, col),
+            )
+            self._trend_plots.append((canvas, history, color, title))
+
+        pressure_frame = ttk.LabelFrame(
+            content, text="Pressure (bar)", style="Dashboard.TLabelframe"
+        )
+        pressure_frame.grid(row=3, column=0, columnspan=6, sticky="nsew", pady=(10, 0))
+        pressure_canvas = tk.Canvas(
+            pressure_frame, bg=PANEL_BG, height=100, highlightthickness=0
+        )
+        pressure_canvas.pack(fill="both", expand=True, padx=4, pady=(4, 0))
+        pressure_buttons = ttk.Frame(pressure_frame, style="Dashboard.TFrame")
+        pressure_buttons.pack(fill="x", padx=4, pady=2)
+        ttk.Button(
+            pressure_buttons, text="Enlarge", style="Dashboard.TButton",
+            command=lambda i=len(self._trend_plots): self._open_enlarged(i),
+        ).pack(side="left")
+        pressure_canvas.bind(
+            "<Configure>",
+            lambda e, c=pressure_canvas, h=self._pressure_history,
+                   col="#9fb6ff": self._draw_mfc_trace(c, h, col),
+        )
+        self._trend_plots.append(
+            (pressure_canvas, self._pressure_history, "#9fb6ff", "Pressure (bar)")
+        )
+
+        graph_frame = ttk.LabelFrame(
+            inner, text="CO2 — last 30 min", style="Dashboard.TLabelframe"
+        )
+        graph_frame.pack(fill="x", padx=10, pady=(10, 0))
         self._graph_canvas = tk.Canvas(
-            graph_frame, bg=PANEL_BG, height=170, highlightthickness=0
+            graph_frame, bg=PANEL_BG, height=140, highlightthickness=0
         )
         self._graph_canvas.pack(fill="both", expand=True, padx=4, pady=4)
         self._graph_canvas.bind("<Configure>", lambda e: self._draw_co2_graph())
@@ -244,7 +419,7 @@ class Dashboard:
             padx=8,
             bg=BG,
             fg=FG,
-        ).grid(row=3, column=0, columnspan=4, sticky="ew", padx=10, pady=10)
+        ).grid(row=2, column=0, columnspan=6, sticky="ew", padx=10, pady=10)
 
         self.root.rowconfigure(1, weight=1)
         self.root.columnconfigure(0, weight=1)
@@ -257,37 +432,43 @@ class Dashboard:
             row=row, column=column, sticky="w", padx=8, pady=2
         )
 
-    def _build_mfc_panel(self, frame):
-        self._field(frame, 0, "Serial:", self._var_serial)
-        self._field(frame, 1, "Capacity:", self._var_capacity)
-        self._field(frame, 2, "Unit:", self._var_unit)
-        self._field(frame, 3, "Flow:", self._var_flow)
-        self._field(frame, 4, "Setpoint:", self._var_setpoint)
+    def _build_mfc_panel(self, frame, suffix="", on_set=None):
+        if on_set is None:
+            on_set = self._on_set_flow
+        v = lambda name: getattr(self, f"_var_{name}{suffix}")
+        self._field(frame, 0, "Serial:", v("serial"))
+        self._field(frame, 1, "Capacity:", v("capacity"))
+        self._field(frame, 2, "Unit:", v("unit"))
+        self._field(frame, 3, "Flow:", v("flow"))
+        self._field(frame, 4, "Setpoint:", v("setpoint"))
 
         entry_row = ttk.Frame(frame, style="Dashboard.TFrame")
         entry_row.grid(row=5, column=0, columnspan=2, sticky="ew", padx=8, pady=(10, 4))
         entry = ttk.Entry(
-            entry_row, textvariable=self._var_set_entry, width=10,
+            entry_row, textvariable=v("set_entry"), width=10,
             style="Dashboard.TEntry",
         )
         entry.pack(side="left")
-        entry.bind("<Return>", lambda e: self._on_set_flow())
+        entry.bind("<Return>", lambda e: on_set())
 
-        self._set_flow_button = ttk.Button(
-            entry_row, text="Set Flow", command=self._on_set_flow,
+        set_button = ttk.Button(
+            entry_row, text="Set Flow", command=on_set,
             style="Dashboard.TButton",
         )
-        self._set_flow_button.pack(side="left", padx=(6, 0))
-
-        self._stop_flow_button = ttk.Button(
-            frame, text="Stop Flow", command=lambda: self._submit("stop_flow"),
+        set_button.pack(side="left", padx=(6, 0))
+        stop_button = ttk.Button(
+            frame, text="Stop Flow",
+            command=lambda: self._submit(f"stop_flow{suffix}"),
             style="Dashboard.TButton",
         )
-        self._stop_flow_button.grid(row=6, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
+        stop_button.grid(row=6, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
 
-        if self.mfc is None:
-            self._set_flow_button.config(state="disabled")
-            self._stop_flow_button.config(state="disabled")
+        setattr(self, f"_set_flow_button{suffix}", set_button)
+        setattr(self, f"_stop_flow_button{suffix}", stop_button)
+        device = self.mfc2 if suffix else self.mfc
+        if device is None:
+            set_button.config(state="disabled")
+            stop_button.config(state="disabled")
 
     def _build_pump_panel(self, frame):
         self._pump_status_label = tk.Label(
@@ -423,6 +604,73 @@ class Dashboard:
             return
         self._last_graph_draw = now
         self._draw_co2_graph()
+        for canvas, history, color, _title in self._trend_plots:
+            self._draw_mfc_trace(canvas, history, color)
+
+    def _draw_mfc_trace(self, canvas, history, color):
+        """Draw a small rolling trace of an MFC flow on a canvas."""
+        canvas.delete("all")
+        width, height = canvas.winfo_width(), canvas.winfo_height()
+        if width < 50 or height < 50:
+            return
+        now = time.time()
+        window = 1800.0
+        points = [(t, v) for t, v in history if now - t <= window]
+        if len(points) < 2:
+            canvas.create_text(width // 2, height // 2,
+                               text="collecting flow data…", fill=FG_DIM)
+            return
+        values = [v for _, v in points]
+        lo, hi = min(values), max(values)
+        if hi - lo < 0.5:
+            lo, hi = lo - 0.25, hi + 0.25
+        pad = max(0.5, (hi - lo) * 0.1)
+        lo, hi = lo - pad, hi + pad
+
+        m_left, m_right, m_top, m_bottom = 38, 10, 8, 18
+        plot_w = width - m_left - m_right
+        plot_h = height - m_top - m_bottom
+        t0 = now - window
+
+        def tx(t):
+            return m_left + (t - t0) / window * plot_w
+
+        def ty(v):
+            return m_top + (hi - v) / (hi - lo) * plot_h
+
+        for frac in (0.0, 0.5, 1.0):
+            yy = m_top + frac * plot_h
+            value = hi - frac * (hi - lo)
+            canvas.create_line(m_left, yy, m_left + plot_w, yy, fill="#1e3a63")
+            canvas.create_text(m_left - 4, yy, text=f"{value:.1f}",
+                               anchor="e", fill=FG_DIM, font=("Helvetica", 7))
+        for frac in (0.0, 0.5, 1.0):
+            tt = t0 + frac * window
+            canvas.create_text(m_left + frac * plot_w, height - 6,
+                               text=time.strftime("%H:%M", time.localtime(tt)),
+                               anchor="n", fill=FG_DIM, font=("Helvetica", 7))
+
+        coords = []
+        for t, v in points:
+            coords.extend((tx(t), ty(v)))
+        if len(coords) >= 4:
+            canvas.create_line(*coords, fill=color, width=1.5, smooth=True)
+
+        last = points[-1][1]
+        canvas.create_text(m_left + plot_w - 2, m_top + 2,
+                           text=f"{last:.1f}", anchor="ne", fill=color,
+                           font=("Helvetica", 9, "bold"))
+
+    def _open_enlarged(self, plot_idx):
+        """Open a large live window for one of the trend plots."""
+        from dashboard import EnlargedPlotWindow
+        canvas, history, color, title = self._trend_plots[plot_idx]
+
+        def trace(target):
+            self._draw_mfc_trace(target, history, color)
+
+        window = EnlargedPlotWindow(self.root, trace, title)
+        self._enlarged_windows.append(window)
 
     def _draw_co2_graph(self):
         canvas = self._graph_canvas
@@ -509,6 +757,48 @@ class Dashboard:
             return
         self._submit("set_flow", value)
         self._set_status(f"Setting flow to {value} {self.mfc.unit}...")
+
+    def _on_set_flow2(self):
+        if self.mfc2 is None:
+            return
+        try:
+            value = float(self._var_set_entry2.get())
+        except ValueError:
+            messagebox.showerror("Invalid setpoint", "Enter a numeric flow.")
+            return
+        if value < 0:
+            messagebox.showerror("Invalid setpoint", "Flow cannot be negative.")
+            return
+        if value > self.mfc2.capacity:
+            messagebox.showerror(
+                "Invalid setpoint",
+                f"Flow {value} exceeds capacity of "
+                f"{self.mfc2.capacity} {self.mfc2.unit}.",
+            )
+            return
+        self._submit("set_flow2", value)
+        self._set_status(f"MFC2: setting flow to {value} {self.mfc2.unit}...")
+
+    def _on_set_flow3(self):
+        if self.mfc3 is None:
+            return
+        try:
+            value = float(self._var_set_entry3.get())
+        except ValueError:
+            messagebox.showerror("Invalid setpoint", "Enter a numeric flow.")
+            return
+        if value < 0:
+            messagebox.showerror("Invalid setpoint", "Flow cannot be negative.")
+            return
+        if value > self.mfc3.capacity:
+            messagebox.showerror(
+                "Invalid setpoint",
+                f"Flow {value} exceeds capacity of "
+                f"{self.mfc3.capacity} {self.mfc3.unit}.",
+            )
+            return
+        self._submit("set_flow3", value)
+        self._set_status(f"MFC3 (end): setting flow to {value} {self.mfc3.unit}...")
 
     def _on_valve_go(self):
         if self.valve is None:
@@ -607,6 +897,14 @@ class Dashboard:
                     self.mfc.set_flow(args[0])
                 elif name == "stop_flow" and self.mfc is not None:
                     self.mfc.stop_flow()
+                elif name == "set_flow2" and self.mfc2 is not None:
+                    self.mfc2.set_flow(args[0])
+                elif name == "stop_flow2" and self.mfc2 is not None:
+                    self.mfc2.stop_flow()
+                elif name == "set_flow3" and self.mfc3 is not None:
+                    self.mfc3.set_flow(args[0])
+                elif name == "stop_flow3" and self.mfc3 is not None:
+                    self.mfc3.stop_flow()
                 elif name == "valve_go" and self.valve is not None:
                     self.valve.go(args[0], wait=True)
                 elif name == "valve_home" and self.valve is not None:
@@ -620,9 +918,34 @@ class Dashboard:
         with self._lock:
             if self.mfc is not None:
                 try:
-                    status["mfc"] = self.mfc.get_status()
+                    mfc_status = self.mfc.get_status()
+                    status["mfc"] = mfc_status
+                    if mfc_status.get("flow") is not None:
+                        self._mfc_history.append(
+                            (time.time(), mfc_status["flow"])
+                        )
                 except Exception as exc:
                     status["mfc_error"] = str(exc)
+            if self.mfc2 is not None:
+                try:
+                    mfc2_status = self.mfc2.get_status()
+                    status["mfc2"] = mfc2_status
+                    if mfc2_status.get("flow") is not None:
+                        self._mfc2_history.append(
+                            (time.time(), mfc2_status["flow"])
+                        )
+                except Exception as exc:
+                    status["mfc2_error"] = str(exc)
+            if self.mfc3 is not None:
+                try:
+                    mfc3_status = self.mfc3.get_status()
+                    status["mfc3"] = mfc3_status
+                    if mfc3_status.get("flow") is not None:
+                        self._mfc3_history.append(
+                            (time.time(), mfc3_status["flow"])
+                        )
+                except Exception as exc:
+                    status["mfc3_error"] = str(exc)
             if self.sensor is not None:
                 # Firmware (F48) first wakes the sensor; retry once with a
                 # fresh wake if the read fails mid-session.
@@ -637,6 +960,10 @@ class Dashboard:
                         status["pressure"] = self.sensor.get_pressure()
                     except Exception as exc2:
                         status["pressure_error"] = str(exc2)
+                if status.get("pressure") is not None:
+                    self._pressure_history.append(
+                        (time.time(), status["pressure"])
+                    )
             if self.valve is not None:
                 try:
                     status["valve_position"] = self.valve.get_position()
@@ -695,6 +1022,28 @@ class Dashboard:
             self._var_setpoint.set(_fmt(mfc["setpoint"], mfc["unit"]))
         elif self.mfc is not None:
             self._set_status("MFC not responding.")
+        if "mfc2_error" in data:
+            self._set_status("MFC2 read failed: " + data["mfc2_error"])
+        if "mfc2" in data:
+            mfc2 = data["mfc2"]
+            self._var_serial2.set(mfc2["serial"])
+            self._var_capacity2.set(_fmt(mfc2["capacity"]))
+            self._var_unit2.set(mfc2["unit"])
+            self._var_flow2.set(_fmt(mfc2["flow"], mfc2["unit"]))
+            self._var_setpoint2.set(_fmt(mfc2["setpoint"], mfc2["unit"]))
+        elif self.mfc2 is not None:
+            self._set_status("MFC2 not responding.")
+        if "mfc3_error" in data:
+            self._set_status("MFC3 (end) read failed: " + data["mfc3_error"])
+        if "mfc3" in data:
+            mfc3 = data["mfc3"]
+            self._var_serial3.set(mfc3["serial"])
+            self._var_capacity3.set(_fmt(mfc3["capacity"]))
+            self._var_unit3.set(mfc3["unit"])
+            self._var_flow3.set(_fmt(mfc3["flow"], mfc3["unit"]))
+            self._var_setpoint3.set(_fmt(mfc3["setpoint"], mfc3["unit"]))
+        elif self.mfc3 is not None:
+            self._set_status("MFC3 (end) not responding.")
         if "pressure_error" in data:
             self._set_status("Pressure read failed: " + data["pressure_error"])
         if "pressure" in data:
@@ -754,4 +1103,9 @@ class Dashboard:
                     device.close()
                 except Exception as exc:
                     print(f"Failed to close {name}: {exc}")
+        for window in self._enlarged_windows:
+            try:
+                window.close()
+            except Exception:
+                pass
         self.root.destroy()
