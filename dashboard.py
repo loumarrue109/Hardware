@@ -101,8 +101,8 @@ class Dashboard:
         self.root.title("Abbey ROAD (Remote Observation & Aquistion Dashboard)")
         screen_w = self.root.winfo_screenwidth()
         screen_h = self.root.winfo_screenheight()
-        width = min(1360, screen_w - 20)
-        height = min(860, screen_h - 80)
+        width = min(1560, screen_w - 20)
+        height = min(900, screen_h - 80)
         self.root.geometry(f"{width}x{height}")
         self.root.minsize(min(1000, width), min(560, height))
         self.root.configure(bg=BG)
@@ -124,7 +124,9 @@ class Dashboard:
         self.co2_log_path = co2_log_path
         self.co2_log_window = co2_log_window
         self.co2_log_fields = tuple(co2_log_fields)
-        self._log_extra_fields = tuple(co2_log_fields) + ("mfc_flow", "calib_ppm")
+        self._log_extra_fields = tuple(co2_log_fields) + (
+            "mfc_flow", "mfc2_flow", "mfc3_flow", "calib_ppm",
+        )
         self.co2_log_mode = co2_log_mode
         self._co2_recorder = None
         self._co2_log_full = None
@@ -134,6 +136,8 @@ class Dashboard:
         self._mfc3_history = collections.deque(maxlen=1800)
         self._pressure_history = collections.deque(maxlen=1800)
         self._last_graph_draw = 0.0
+        self._ramps = {"": None, "2": None, "3": None}
+        self._valve_cycle = None
         self._enlarged_windows = []
         self._calib_ppm = None
         self._calib_buttons = {}
@@ -216,18 +220,24 @@ class Dashboard:
         self._var_unit = tk.StringVar(value="—")
         self._var_flow = tk.StringVar(value="—")
         self._var_setpoint = tk.StringVar(value="—")
+        self._var_counter = tk.StringVar(value="—")
+        self._var_counter_unit = tk.StringVar(value="")
 
         self._var_serial2 = tk.StringVar(value="—")
         self._var_capacity2 = tk.StringVar(value="—")
         self._var_unit2 = tk.StringVar(value="—")
         self._var_flow2 = tk.StringVar(value="—")
         self._var_setpoint2 = tk.StringVar(value="—")
+        self._var_counter2 = tk.StringVar(value="—")
+        self._var_counter_unit2 = tk.StringVar(value="")
 
         self._var_serial3 = tk.StringVar(value="—")
         self._var_capacity3 = tk.StringVar(value="—")
         self._var_unit3 = tk.StringVar(value="—")
         self._var_flow3 = tk.StringVar(value="—")
         self._var_setpoint3 = tk.StringVar(value="—")
+        self._var_counter3 = tk.StringVar(value="—")
+        self._var_counter_unit3 = tk.StringVar(value="")
 
         self._var_pressure = tk.StringVar(value="—")
         self._var_firmware = tk.StringVar(value="—")
@@ -242,6 +252,16 @@ class Dashboard:
         self._var_set_entry2 = tk.StringVar(value="0")
         self._var_set_entry3 = tk.StringVar(value="0")
         self._var_valve_entry = tk.StringVar(value="1")
+        self._var_valve_posa = tk.StringVar(value="1")
+        self._var_valve_posb = tk.StringVar(value="2")
+        self._var_valve_interval = tk.StringVar(value="5")
+        self._var_valve_cycle_state = tk.StringVar(value="")
+
+        for suffix in ("", "2", "3"):
+            setattr(self, f"_ramp_target{suffix}", tk.StringVar(value="0"))
+            setattr(self, f"_ramp_step{suffix}", tk.StringVar(value="1"))
+            setattr(self, f"_ramp_interval{suffix}", tk.StringVar(value="10"))
+            setattr(self, f"_ramp_state{suffix}", tk.StringVar(value=""))
 
         self._set_flow_button = None
         self._stop_flow_button = None
@@ -441,9 +461,10 @@ class Dashboard:
         self._field(frame, 2, "Unit:", v("unit"))
         self._field(frame, 3, "Flow:", v("flow"))
         self._field(frame, 4, "Setpoint:", v("setpoint"))
+        self._field(frame, 5, "Total:", v("counter"))
 
         entry_row = ttk.Frame(frame, style="Dashboard.TFrame")
-        entry_row.grid(row=5, column=0, columnspan=2, sticky="ew", padx=8, pady=(10, 4))
+        entry_row.grid(row=6, column=0, columnspan=2, sticky="ew", padx=8, pady=(10, 4))
         entry = ttk.Entry(
             entry_row, textvariable=v("set_entry"), width=10,
             style="Dashboard.TEntry",
@@ -461,11 +482,47 @@ class Dashboard:
             command=lambda: self._submit(f"stop_flow{suffix}"),
             style="Dashboard.TButton",
         )
-        stop_button.grid(row=6, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
+        stop_button.grid(row=7, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
+
+        ramp_entries = ttk.Frame(frame, style="Dashboard.TFrame")
+        ramp_entries.grid(row=8, column=0, columnspan=2, sticky="ew",
+                          padx=6, pady=(6, 2))
+
+        def ramp_entry(label, var, width=4):
+            tk.Label(ramp_entries, text=label, bg=PANEL_BG, fg=FG_DIM).pack(
+                side="left", padx=(2, 1)
+            )
+            tk.Entry(ramp_entries, textvariable=var, width=width, bg=ENTRY_BG,
+                     fg=FG, insertbackground=FG).pack(side="left", padx=(0, 4))
+
+        ramp_entry("→", getattr(self, f"_ramp_target{suffix}"))
+        ramp_entry("Δ", getattr(self, f"_ramp_step{suffix}"))
+        ramp_entry("min", getattr(self, f"_ramp_interval{suffix}"))
+
+        ramp_buttons = ttk.Frame(frame, style="Dashboard.TFrame")
+        ramp_buttons.grid(row=9, column=0, columnspan=2, sticky="ew",
+                          padx=6, pady=(0, 8))
+
+        ramp_button = ttk.Button(
+            ramp_buttons, text="Ramp", style="Dashboard.TButton",
+            command=lambda s=suffix: self._on_toggle_ramp(s),
+        )
+        ramp_button.pack(side="left")
+        setattr(self, f"_ramp_button{suffix}", ramp_button)
+        ttk.Button(
+            ramp_buttons, text="Reset", style="Dashboard.TButton",
+            command=lambda s=suffix: self._submit(f"reset_counter{s}"),
+        ).pack(side="left", padx=(4, 0))
+        tk.Label(
+            ramp_buttons, textvariable=getattr(self, f"_ramp_state{suffix}"),
+            bg=PANEL_BG, fg=FG_DIM,
+        ).pack(side="left", padx=(6, 0))
 
         setattr(self, f"_set_flow_button{suffix}", set_button)
         setattr(self, f"_stop_flow_button{suffix}", stop_button)
-        device = self.mfc2 if suffix else self.mfc
+        device = {"": self.mfc, "2": self.mfc2, "3": self.mfc3}.get(suffix)
+        if device is None:
+            ramp_button.config(state="disabled")
         if device is None:
             set_button.config(state="disabled")
             stop_button.config(state="disabled")
@@ -538,9 +595,96 @@ class Dashboard:
         )
         self._valve_home_button.grid(row=2, column=0, columnspan=2, sticky="ew", padx=8, pady=4)
 
+        cycle_entries = ttk.Frame(frame, style="Dashboard.TFrame")
+        cycle_entries.grid(row=3, column=0, columnspan=2, sticky="ew",
+                           padx=6, pady=(6, 2))
+
+        def cycle_entry(label, var, width=3):
+            tk.Label(cycle_entries, text=label, bg=PANEL_BG, fg=FG_DIM).pack(
+                side="left", padx=(2, 1)
+            )
+            tk.Entry(cycle_entries, textvariable=var, width=width, bg=ENTRY_BG,
+                     fg=FG, insertbackground=FG).pack(side="left", padx=(0, 4))
+
+        cycle_entry("A", self._var_valve_posa)
+        cycle_entry("B", self._var_valve_posb)
+        cycle_entry("min", self._var_valve_interval)
+
+        cycle_buttons = ttk.Frame(frame, style="Dashboard.TFrame")
+        cycle_buttons.grid(row=4, column=0, columnspan=2, sticky="ew",
+                           padx=6, pady=(0, 8))
+        self._valve_cycle_button = ttk.Button(
+            cycle_buttons, text="Cycle", style="Dashboard.TButton",
+            command=self._on_toggle_valve_cycle,
+        )
+        self._valve_cycle_button.pack(side="left")
+        tk.Label(
+            cycle_buttons, textvariable=self._var_valve_cycle_state,
+            bg=PANEL_BG, fg=FG_DIM,
+        ).pack(side="left", padx=(6, 0))
+
         if self.valve is None:
             self._valve_go_button.config(state="disabled")
             self._valve_home_button.config(state="disabled")
+            self._valve_cycle_button.config(state="disabled")
+
+    def _on_toggle_valve_cycle(self):
+        """Start/stop cycling the valve between two positions."""
+        if self.valve is None:
+            return
+        if self._valve_cycle is not None:
+            self._valve_cycle = None
+            self._valve_cycle_button.config(text="Cycle")
+            self._var_valve_cycle_state.set("stopped")
+            self._set_status("Valve cycling stopped")
+            return
+        try:
+            pos_a = int(self._var_valve_posa.get())
+            pos_b = int(self._var_valve_posb.get())
+            interval = float(self._var_valve_interval.get()) * 60.0
+        except ValueError:
+            messagebox.showerror("Invalid cycle", "Positions and interval must be numbers.")
+            return
+        for pos in (pos_a, pos_b):
+            if not 1 <= pos <= self.valve_num_positions:
+                messagebox.showerror(
+                    "Invalid cycle",
+                    f"Position {pos} out of range (1..{self.valve_num_positions}).",
+                )
+                return
+        if interval <= 0:
+            messagebox.showerror("Invalid cycle", "Interval must be > 0 min.")
+            return
+        self._valve_cycle = {
+            "a": pos_a, "b": pos_b, "interval": interval,
+            "next": 0.0, "pos": "a",
+        }
+        self._valve_cycle_button.config(text="Stop Cycle")
+        self._var_valve_cycle_state.set(f"{pos_a}↔{pos_b} every {interval/60:.0f} min")
+        self._set_status(
+            f"Valve cycling: {pos_a} ↔ {pos_b} every {interval/60:.0f} min"
+        )
+
+    def _step_valve_cycle(self):
+        """Advance the valve position cycler (worker thread)."""
+        cycle = self._valve_cycle
+        if cycle is None:
+            return
+        now = time.time()
+        if now < cycle["next"]:
+            return
+        target = cycle["a"] if cycle["pos"] == "a" else cycle["b"]
+        cycle["pos"] = "b" if cycle["pos"] == "a" else "a"
+        try:
+            with self._lock:
+                self.valve.go(target, wait=True)
+            cycle["next"] = now + cycle["interval"]
+            self._queue.put({"valve_cycle_state": (target, cycle["pos"])})
+        except Exception as exc:
+            self._valve_cycle = None
+            self._valve_cycle_button.config(text="Cycle")
+            self._var_valve_cycle_state.set("error")
+            self._queue.put({"error": f"valve cycle: {exc}"})
 
     def _build_co2_panel(self, frame):
         frame.columnconfigure(1, weight=1)
@@ -800,6 +944,77 @@ class Dashboard:
         self._submit("set_flow3", value)
         self._set_status(f"MFC3 (end): setting flow to {value} {self.mfc3.unit}...")
 
+    def _on_toggle_ramp(self, suffix):
+        """Start or stop a flow ramp for one MFC (target, step, interval)."""
+        device = {"": self.mfc, "2": self.mfc2, "3": self.mfc3}.get(suffix)
+        name = {"": "MFC1", "2": "MFC2", "3": "MFC3 (end)"}[suffix]
+        if device is None:
+            return
+        if self._ramps.get(suffix) is not None:
+            self._ramps[suffix] = None
+            getattr(self, f"_ramp_button{suffix}").config(text="Ramp")
+            getattr(self, f"_ramp_state{suffix}").set("stopped")
+            self._set_status(f"{name}: ramp stopped")
+            return
+        try:
+            target = float(getattr(self, f"_ramp_target{suffix}").get())
+            step = float(getattr(self, f"_ramp_step{suffix}").get())
+            interval = float(getattr(self, f"_ramp_interval{suffix}").get()) * 60.0
+        except ValueError:
+            messagebox.showerror("Invalid ramp", "Target, step and interval must be numbers.")
+            return
+        if target < 0 or step <= 0 or interval <= 0:
+            messagebox.showerror(
+                "Invalid ramp", "Use target >= 0, step > 0 and interval > 0 min."
+            )
+            return
+        if target > device.capacity:
+            messagebox.showerror(
+                "Invalid ramp",
+                f"Target {target} exceeds capacity {device.capacity} {device.unit}.",
+            )
+            return
+        try:
+            current = device.get_setpoint() or 0.0
+        except Exception:
+            current = 0.0
+        self._ramps[suffix] = {
+            "device": device,
+            "current": float(current),
+            "target": float(target),
+            "step": float(step),
+            "interval": float(interval),
+            "next": time.time() + interval,
+        }
+        getattr(self, f"_ramp_button{suffix}").config(text="Stop Ramp")
+        getattr(self, f"_ramp_state{suffix}").set(f"{current:.1f}→{target:.0f}")
+        self._set_status(
+            f"{name}: ramping +{step:g} every {interval/60:.0f} min to {target:g}"
+        )
+
+    def _step_ramps(self):
+        """Advance any active flow ramps (called from the worker thread)."""
+        now = time.time()
+        for suffix, ramp in list(self._ramps.items()):
+            if ramp is None or now < ramp["next"]:
+                continue
+            if ramp["current"] >= ramp["target"] - 1e-9:
+                self._ramps[suffix] = None
+                self._queue.put({"ramp_done": suffix})
+                continue
+            new_flow = min(ramp["current"] + ramp["step"], ramp["target"])
+            try:
+                with self._lock:
+                    ramp["device"].set_flow(new_flow)
+                ramp["current"] = new_flow
+                ramp["next"] = now + ramp["interval"]
+                self._queue.put({
+                    "ramp_progress": (suffix, new_flow, ramp["target"]),
+                })
+            except Exception as exc:
+                self._ramps[suffix] = None
+                self._queue.put({"error": f"ramp {suffix}: {exc}"})
+
     def _on_valve_go(self):
         if self.valve is None:
             return
@@ -872,6 +1087,8 @@ class Dashboard:
     def _run(self):
         while not self._stop.is_set():
             self._dispatch_actions()
+            self._step_ramps()
+            self._step_valve_cycle()
             self._queue.put(self._read_all())
             self._stop.wait(POLL_INTERVAL)
 
@@ -905,6 +1122,12 @@ class Dashboard:
                     self.mfc3.set_flow(args[0])
                 elif name == "stop_flow3" and self.mfc3 is not None:
                     self.mfc3.stop_flow()
+                elif name.startswith("reset_counter"):
+                    suffix = name[len("reset_counter"):]
+                    reset_device = {"": self.mfc, "2": self.mfc2,
+                                    "3": self.mfc3}.get(suffix)
+                    if reset_device is not None:
+                        reset_device.reset_counter()
                 elif name == "valve_go" and self.valve is not None:
                     self.valve.go(args[0], wait=True)
                 elif name == "valve_home" and self.valve is not None:
@@ -984,6 +1207,12 @@ class Dashboard:
                         mfc_status = status.get("mfc")
                         if mfc_status and mfc_status.get("flow") is not None:
                             extras["mfc_flow"] = mfc_status["flow"]
+                        mfc2_status = status.get("mfc2")
+                        if mfc2_status and mfc2_status.get("flow") is not None:
+                            extras["mfc2_flow"] = mfc2_status["flow"]
+                        mfc3_status = status.get("mfc3")
+                        if mfc3_status and mfc3_status.get("flow") is not None:
+                            extras["mfc3_flow"] = mfc3_status["flow"]
                         extras["calib_ppm"] = (
                             self._calib_ppm
                             if self._calib_ppm is not None
@@ -1011,6 +1240,22 @@ class Dashboard:
         if "error" in data:
             self._set_status("Action failed: " + data["error"])
             return
+        if "ramp_done" in data:
+            suffix = data["ramp_done"]
+            name = {"": "MFC1", "2": "MFC2", "3": "MFC3 (end)"}[suffix]
+            getattr(self, f"_ramp_button{suffix}").config(text="Ramp")
+            getattr(self, f"_ramp_state{suffix}").set("done")
+            self._set_status(f"{name}: ramp target reached")
+            return
+        if "ramp_progress" in data:
+            suffix, current, target = data["ramp_progress"]
+            getattr(self, f"_ramp_state{suffix}").set(f"{current:.1f}→{target:.0f}")
+            return
+        if "valve_cycle_state" in data:
+            target, next_pos = data["valve_cycle_state"]
+            self._var_valve_cycle_state.set(f"at {target}")
+            self._set_status(f"Valve cycle: moved to position {target}")
+            return
         if "mfc_error" in data:
             self._set_status("MFC read failed: " + data["mfc_error"])
         if "mfc" in data:
@@ -1020,6 +1265,9 @@ class Dashboard:
             self._var_unit.set(mfc["unit"])
             self._var_flow.set(_fmt(mfc["flow"], mfc["unit"]))
             self._var_setpoint.set(_fmt(mfc["setpoint"], mfc["unit"]))
+            self._var_counter.set(
+                f"{mfc.get('counter', 0):.1f} {mfc.get('counter_unit') or 'ln'}"
+            )
         elif self.mfc is not None:
             self._set_status("MFC not responding.")
         if "mfc2_error" in data:
@@ -1031,6 +1279,9 @@ class Dashboard:
             self._var_unit2.set(mfc2["unit"])
             self._var_flow2.set(_fmt(mfc2["flow"], mfc2["unit"]))
             self._var_setpoint2.set(_fmt(mfc2["setpoint"], mfc2["unit"]))
+            self._var_counter2.set(
+                f"{mfc2.get('counter', 0):.1f} {mfc2.get('counter_unit') or 'ln'}"
+            )
         elif self.mfc2 is not None:
             self._set_status("MFC2 not responding.")
         if "mfc3_error" in data:
@@ -1042,6 +1293,9 @@ class Dashboard:
             self._var_unit3.set(mfc3["unit"])
             self._var_flow3.set(_fmt(mfc3["flow"], mfc3["unit"]))
             self._var_setpoint3.set(_fmt(mfc3["setpoint"], mfc3["unit"]))
+            self._var_counter3.set(
+                f"{mfc3.get('counter', 0):.1f} {mfc3.get('counter_unit') or 'ln'}"
+            )
         elif self.mfc3 is not None:
             self._set_status("MFC3 (end) not responding.")
         if "pressure_error" in data:

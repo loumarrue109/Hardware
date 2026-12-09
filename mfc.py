@@ -100,9 +100,11 @@ class MFC:
                 f"of {self.capacity} {self.unit}."
             )
 
-        mode = self.get_control_mode()
-        if mode not in (0, 11, 18):
-            self.set_control_mode(0)
+        # Always point the setpoint source at the digital BUS/RS-232
+        # register so the dashboard is authoritative. The front panel can
+        # otherwise sit in local/manual mode and override serial setpoint
+        # writes (flow briefly follows then reverts).
+        self.set_control_mode(0)
 
         success = self.instrument.write(33, 3, 65, float(flow))
 
@@ -114,13 +116,38 @@ class MFC:
     def stop_flow(self):
         return self.set_flow(0)
 
+    def get_counter(self):
+        """Return the accumulated gas volume passed through the MFC.
+
+        Returns (value, unit) e.g. (1234.5, 'ln') for liters. This is the
+        instrument's built-in flow totalizer.
+        """
+        value = self.instrument.readParameter(122)  # Counter Value
+        unit = self.instrument.readParameter(128)   # Counter Unit
+        try:
+            value = float(value)
+        except (TypeError, ValueError):
+            value = 0.0
+        return value, (unit or "ln").strip()
+
+    def reset_counter(self):
+        """Reset the accumulated gas counter to zero.
+
+        Uses the Reset parameter (ProPar 115/8) with value 1
+        (reset counter value, no mode change).
+        """
+        return self.instrument.writeParameter(114, 1)
+
     def get_status(self):
+        counter, counter_unit = self.get_counter()
         return {
             "serial": self.get_serial(),
             "flow": self.get_flow(),
             "setpoint": self.get_setpoint(),
             "capacity": self.get_capacity(),
             "unit": self.get_unit(),
+            "counter": counter,
+            "counter_unit": counter_unit,
         }
 
 if __name__ == "__main__":
