@@ -159,7 +159,4 @@ class MFC:
 if __name__ == "__main__":
     mfc = MFC()
 
-
-
-
 # %%
