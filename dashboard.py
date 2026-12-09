@@ -34,6 +34,8 @@ def connect(factory):
 
 
 def _fmt(value, unit=""):
+    if value is None:
+        return "—"
     try:
         return f"{float(value):.2f} {unit}".strip()
     except (TypeError, ValueError):
@@ -71,6 +73,114 @@ class EnlargedPlotWindow:
         try:
             if self.win.winfo_exists():
                 self.win.after_cancel(self._after_id)
+                self.win.destroy()
+        except Exception:
+            pass
+
+
+class ProfileWindow:
+    """A window to run a multi-step flow profile on one MFC.
+
+    Each step sets the flow and holds it for its own duration (minutes).
+    The sequence runs in the dashboard worker so the UI stays responsive.
+    """
+
+    def __init__(self, master, dash):
+        self.dash = dash
+        self.win = tk.Toplevel(master)
+        self.win.title("Flow Profile")
+        self.win.geometry("520x320")
+        self.win.configure(bg=BG)
+        self.win.protocol("WM_DELETE_WINDOW", self.close)
+
+        frame = tk.Frame(self.win, bg=PANEL_BG, padx=10, pady=10)
+        frame.pack(fill="both", expand=True)
+
+        tk.Label(frame, text="MFC:", bg=PANEL_BG, fg=FG).grid(
+            row=0, column=0, sticky="w", pady=3)
+        self._mfc_var = tk.StringVar(value="1")
+        for key, label in (("1", "MFC1"), ("2", "MFC2"), ("3", "MFC3 (end)")):
+            tk.Radiobutton(frame, text=label, variable=self._mfc_var, value=key,
+                           bg=PANEL_BG, fg=FG, activebackground=PANEL_BG,
+                           activeforeground=FG, selectcolor=BG,
+                           highlightthickness=0).grid(row=0, column=int(key),
+                                                      sticky="w", pady=3)
+
+        self._setpoints = tk.StringVar(value="40,70,100,140,170,200")
+        tk.Label(frame, text="Setpoints (ml/min, comma):", bg=PANEL_BG, fg=FG).grid(
+            row=1, column=0, columnspan=4, sticky="w", pady=(8, 2))
+        tk.Entry(frame, textvariable=self._setpoints, bg=ENTRY_BG, fg=FG,
+                 insertbackground=FG).grid(row=2, column=0, columnspan=4,
+                                           sticky="ew", pady=2)
+
+        self._minutes = tk.StringVar(value="30,30,30,30,30,30")
+        tk.Label(frame, text="Minutes per step (comma):", bg=PANEL_BG, fg=FG).grid(
+            row=3, column=0, columnspan=4, sticky="w", pady=(8, 2))
+        tk.Entry(frame, textvariable=self._minutes, bg=ENTRY_BG, fg=FG,
+                 insertbackground=FG).grid(row=4, column=0, columnspan=4,
+                                           sticky="ew", pady=2)
+
+        buttons = tk.Frame(frame, bg=PANEL_BG)
+        buttons.grid(row=5, column=0, columnspan=4, sticky="ew", pady=(10, 4))
+        self._start_button = tk.Button(
+            buttons, text="Start", bg=BUTTON_BG, fg=FG,
+            activebackground=BUTTON_ACTIVE, command=self._start)
+        self._start_button.pack(side="left")
+        self._stop_button = tk.Button(
+            buttons, text="Stop", bg=BUTTON_BG, fg=FG,
+            activebackground=BUTTON_ACTIVE, command=self._stop,
+            state="disabled")
+        self._stop_button.pack(side="left", padx=(6, 0))
+
+        self._status = tk.StringVar(value="")
+        tk.Label(frame, textvariable=self._status, bg=PANEL_BG, fg=FG_DIM).grid(
+            row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
+
+        frame.columnconfigure(3, weight=1)
+        self.win.after(500, self._poll)
+
+    def _start(self):
+        try:
+            setpoints = [float(x) for x in self._setpoints.get().split(",")]
+            minutes = [float(x) for x in self._minutes.get().split(",")]
+        except ValueError:
+            self._status.set("Setpoints and minutes must be comma-separated numbers.")
+            return
+        if len(minutes) == 1 and len(setpoints) > 1:
+            minutes = minutes * len(setpoints)
+        if len(minutes) != len(setpoints):
+            self._status.set("Setpoints and minutes lists must match.")
+            return
+        if self.dash._on_profile_start(self._mfc_var.get(), setpoints, minutes):
+            self._status.set("Profile running…")
+            self._start_button.config(state="disabled")
+            self._stop_button.config(state="normal")
+
+    def _stop(self):
+        self.dash._on_profile_stop()
+        self._status.set("stopped")
+        self._start_button.config(state="normal")
+        self._stop_button.config(state="disabled")
+
+    def _poll(self):
+        profile = self.dash._profile
+        if profile is not None:
+            total = len(profile["setpoints"])
+            step = min(profile["idx"] + 1, total)
+            remaining = max(0, profile["next"] - time.time())
+            self._status.set(
+                f"{profile['name']}: step {step}/{total}  "
+                f"setpoint {profile['current']:.0f}  "
+                f"next in {remaining/60:.1f} min"
+            )
+            self._start_button.config(state="disabled")
+            self._stop_button.config(state="normal")
+        if self.win.winfo_exists():
+            self.win.after(500, self._poll)
+
+    def close(self):
+        try:
+            if self.win.winfo_exists():
                 self.win.destroy()
         except Exception:
             pass
@@ -138,6 +248,8 @@ class Dashboard:
         self._last_graph_draw = 0.0
         self._ramps = {"": None, "2": None, "3": None}
         self._valve_cycle = None
+        self._profile = None
+        self._profile_window = None
         self._enlarged_windows = []
         self._calib_ppm = None
         self._calib_buttons = {}
@@ -272,13 +384,16 @@ class Dashboard:
         self._valve_go_button = None
         self._valve_home_button = None
 
+        header = tk.Frame(self.root, bg=BG)
+        header.grid(row=0, column=0, columnspan=6, sticky="ew", padx=10, pady=(10, 5))
         tk.Label(
-            self.root,
-            text="Abbey ROAD",
-            font=("Helvetica", 16, "bold"),
-            bg=BG,
-            fg=FG,
-        ).grid(row=0, column=0, columnspan=6, pady=(10, 5))
+            header, text="Abbey ROAD",
+            font=("Helvetica", 16, "bold"), bg=BG, fg=FG,
+        ).pack(side="left")
+        ttk.Button(
+            header, text="Flow Profile…", style="Dashboard.TButton",
+            command=self._open_profile_window,
+        ).pack(side="right")
 
         # scrollable middle area so nothing is hidden on small screens
         self._scroll_canvas = tk.Canvas(self.root, bg=BG, highlightthickness=0)
@@ -686,6 +801,72 @@ class Dashboard:
             self._var_valve_cycle_state.set("error")
             self._queue.put({"error": f"valve cycle: {exc}"})
 
+    # ------------------------------------------------------ flow profile
+
+    def _on_profile_start(self, mfc_key, setpoints, minutes):
+        """Start a flow profile: a list of (setpoint, duration_min) steps."""
+        device = {"1": self.mfc, "2": self.mfc2, "3": self.mfc3}.get(mfc_key)
+        name = {"1": "MFC1", "2": "MFC2", "3": "MFC3 (end)"}[mfc_key]
+        suffix = {"1": "", "2": "2", "3": "3"}[mfc_key]
+        if device is None:
+            messagebox.showerror("Flow Profile", f"{name} not connected.")
+            return False
+        for sp in setpoints:
+            if sp < 0 or sp > device.capacity:
+                messagebox.showerror(
+                    "Flow Profile",
+                    f"Setpoint {sp} exceeds capacity {device.capacity} {device.unit}.",
+                )
+                return False
+        if any(m <= 0 for m in minutes):
+            messagebox.showerror("Flow Profile", "Durations must be > 0 min.")
+            return False
+        with self._lock:
+            self._profile = {
+                "device": device, "name": name, "suffix": suffix,
+                "setpoints": setpoints, "minutes": minutes,
+                "idx": 0, "next": 0.0, "current": 0.0,
+            }
+        self._set_status(f"Flow profile started on {name}")
+        return True
+
+    def _on_profile_stop(self):
+        """Stop the running flow profile and zero the flow."""
+        profile = self._profile
+        with self._lock:
+            self._profile = None
+        if profile is not None:
+            self._submit(f"stop_flow{profile['suffix']}")
+            self._set_status(f"Flow profile stopped ({profile['name']})")
+
+    def _step_profile(self):
+        """Advance the flow profile (worker thread, non-blocking)."""
+        profile = self._profile
+        if profile is None:
+            return
+        now = time.time()
+        if now < profile["next"]:
+            return
+        if profile["idx"] >= len(profile["setpoints"]):
+            with self._lock:
+                self._profile = None
+            self._submit(f"stop_flow{profile['suffix']}")
+            self._queue.put({"profile_done": profile["name"]})
+            return
+        setpoint = profile["setpoints"][profile["idx"]]
+        try:
+            with self._lock:
+                profile["device"].set_flow(setpoint)
+        except Exception as exc:
+            with self._lock:
+                self._profile = None
+            self._submit(f"stop_flow{profile['suffix']}")
+            self._queue.put({"error": f"profile {profile['name']}: {exc}"})
+            return
+        profile["idx"] += 1
+        profile["current"] = setpoint
+        profile["next"] = now + profile["minutes"][profile["idx"] - 1] * 60.0
+
     def _build_co2_panel(self, frame):
         frame.columnconfigure(1, weight=1)
         tk.Label(
@@ -804,6 +985,13 @@ class Dashboard:
         canvas.create_text(m_left + plot_w - 2, m_top + 2,
                            text=f"{last:.1f}", anchor="ne", fill=color,
                            font=("Helvetica", 9, "bold"))
+
+    def _open_profile_window(self):
+        """Open (or lift) the flow-profile window."""
+        if self._profile_window is not None and self._profile_window.win.winfo_exists():
+            self._profile_window.win.lift()
+            return
+        self._profile_window = ProfileWindow(self.root, self)
 
     def _open_enlarged(self, plot_idx):
         """Open a large live window for one of the trend plots."""
@@ -1089,6 +1277,7 @@ class Dashboard:
             self._dispatch_actions()
             self._step_ramps()
             self._step_valve_cycle()
+            self._step_profile()
             self._queue.put(self._read_all())
             self._stop.wait(POLL_INTERVAL)
 
@@ -1256,6 +1445,9 @@ class Dashboard:
             self._var_valve_cycle_state.set(f"at {target}")
             self._set_status(f"Valve cycle: moved to position {target}")
             return
+        if "profile_done" in data:
+            self._set_status(f"Flow profile finished: {data['profile_done']}")
+            return
         if "mfc_error" in data:
             self._set_status("MFC read failed: " + data["mfc_error"])
         if "mfc" in data:
@@ -1360,6 +1552,11 @@ class Dashboard:
         for window in self._enlarged_windows:
             try:
                 window.close()
+            except Exception:
+                pass
+        if self._profile_window is not None:
+            try:
+                self._profile_window.close()
             except Exception:
                 pass
         self.root.destroy()

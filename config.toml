@@ -16,19 +16,19 @@ cycle_counter = 0
 # offset intentionally not set: SO numbering starts at 1 and 0 is rejected
 
 [mfc]
-port = "/dev/ttyUSB4"   # MFC serial SNM26217528A (direct PL2303) -- first MFC
+port = "/dev/ttyUSB3"   # MFC serial SNM26217528C (500 ml/min) -- first MFC
 address = 128
 channel = 1
 baudrate = 38400
 
 [mfc2]
-port = "/dev/ttyUSB0"   # MFC2 -- serial SNM26217528B (FT232R on the USB hub)
+port = "/dev/ttyUSB4"   # MFC2 -- serial SNM26217528A
 address = 128
 channel = 1
 baudrate = 38400
 
 [mfc3]
-port = "/dev/ttyUSB3"   # MFC3 (end) -- serial SNM26217528C (500 ml/min)
+port = "/dev/ttyUSB0"   # MFC3 (end) -- serial SNM26217528B (FT232R on the USB hub)
 address = 128
 channel = 1
 baudrate = 38400

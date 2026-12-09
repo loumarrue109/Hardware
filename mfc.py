@@ -1,4 +1,6 @@
 #%%
+import time
+
 import propar
 
 
@@ -77,6 +79,10 @@ class MFC:
         = the configured capacity)
         """
         counts = self.instrument.read(1, 0, 34)
+        if counts is None:
+            # transient bus glitch: retry once
+            time.sleep(0.05)
+            counts = self.instrument.read(1, 0, 34)
         if counts is None:
             return None
         return counts / 32000.0 * self.capacity
