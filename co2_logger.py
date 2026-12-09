@@ -25,13 +25,15 @@ class CO2LogRecorder:
     at the end to flush a partially filled window.
     """
 
-    def __init__(self, path="co2_log.csv", window=60.0, extra_fields=(), mode="average"):
+    def __init__(self, path="co2_log.csv", window=60.0, extra_fields=(),
+                 mode="average", last_fields=()):
         if mode not in ("average", "raw"):
             raise ValueError("mode must be 'average' or 'raw'")
         self.path = Path(path)
         self.window = window
         self.mode = mode
         self.extra_fields = tuple(extra_fields)
+        self.last_fields = tuple(last_fields)  # log last value instead of mean
         self._buffer = []      # (timestamp, co2_ppm, extra_dict) -- average mode
         self._written = 0      # rows written -- raw mode
         self._first_ts = None  # first sample time -- raw mode
@@ -44,7 +46,10 @@ class CO2LogRecorder:
         if not self.path.exists() or self.path.stat().st_size == 0:
             if self.mode == "average":
                 columns = ["timestamp", "co2_mean_ppm", "co2_std_ppm", "n_samples"]
-                columns += [f"{field}_mean" for field in self.extra_fields]
+                columns += [
+                    field if field in self.last_fields else f"{field}_mean"
+                    for field in self.extra_fields
+                ]
             else:  # raw: one row per measurement
                 columns = ["timestamp", "co2_ppm"] + list(self.extra_fields)
             with open(self.path, "a", newline="") as handle:
@@ -67,6 +72,11 @@ class CO2LogRecorder:
             count,
         ]
         for field in self.extra_fields:
+            if field in self.last_fields:
+                # discrete value (e.g. valve position): log the last sample
+                value = self._buffer[-1][2].get(field) if self._buffer else None
+                columns.append(self._fmt(value))
+                continue
             values = [
                 sample.get(field)
                 for _, _, sample in self._buffer

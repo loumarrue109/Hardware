@@ -235,7 +235,7 @@ class Dashboard:
         self.co2_log_window = co2_log_window
         self.co2_log_fields = tuple(co2_log_fields)
         self._log_extra_fields = tuple(co2_log_fields) + (
-            "mfc_flow", "mfc2_flow", "mfc3_flow", "calib_ppm",
+            "mfc_flow", "mfc2_flow", "mfc3_flow", "valve_position", "calib_ppm",
         )
         self.co2_log_mode = co2_log_mode
         self._co2_recorder = None
@@ -1258,6 +1258,7 @@ class Dashboard:
                 self._co2_log_full, self.co2_log_window,
                 extra_fields=self._log_extra_fields,
                 mode=self._var_log_mode.get(),
+                last_fields=("valve_position",),
             )
             self._log_button.config(text="Stop Logging")
             self._var_log_state.set(f"Logging to {self._co2_log_full}…")
@@ -1402,6 +1403,7 @@ class Dashboard:
                         mfc3_status = status.get("mfc3")
                         if mfc3_status and mfc3_status.get("flow") is not None:
                             extras["mfc3_flow"] = mfc3_status["flow"]
+                        extras["valve_position"] = status.get("valve_position")
                         extras["calib_ppm"] = (
                             self._calib_ppm
                             if self._calib_ppm is not None
