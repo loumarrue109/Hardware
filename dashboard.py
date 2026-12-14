@@ -366,6 +366,7 @@ class Dashboard:
         self._var_valve_entry = tk.StringVar(value="1")
         self._var_valve_posa = tk.StringVar(value="1")
         self._var_valve_posb = tk.StringVar(value="2")
+        self._var_valve_posc = tk.StringVar(value="")
         self._var_valve_interval = tk.StringVar(value="5")
         self._var_valve_cycle_state = tk.StringVar(value="")
 
@@ -723,6 +724,7 @@ class Dashboard:
 
         cycle_entry("A", self._var_valve_posa)
         cycle_entry("B", self._var_valve_posb)
+        cycle_entry("C", self._var_valve_posc)
         cycle_entry("min", self._var_valve_interval)
 
         cycle_buttons = ttk.Frame(frame, style="Dashboard.TFrame")
@@ -756,11 +758,15 @@ class Dashboard:
         try:
             pos_a = int(self._var_valve_posa.get())
             pos_b = int(self._var_valve_posb.get())
+            c_raw = self._var_valve_posc.get().strip()
             interval = float(self._var_valve_interval.get()) * 60.0
         except ValueError:
             messagebox.showerror("Invalid cycle", "Positions and interval must be numbers.")
             return
-        for pos in (pos_a, pos_b):
+        positions = [pos_a, pos_b]
+        if c_raw:
+            positions.append(int(c_raw))
+        for pos in positions:
             if not 1 <= pos <= self.valve_num_positions:
                 messagebox.showerror(
                     "Invalid cycle",
@@ -771,13 +777,14 @@ class Dashboard:
             messagebox.showerror("Invalid cycle", "Interval must be > 0 min.")
             return
         self._valve_cycle = {
-            "a": pos_a, "b": pos_b, "interval": interval,
-            "next": 0.0, "pos": "a",
+            "positions": positions, "interval": interval,
+            "next": 0.0, "idx": 0,
         }
         self._valve_cycle_button.config(text="Stop Cycle")
-        self._var_valve_cycle_state.set(f"{pos_a}↔{pos_b} every {interval/60:.0f} min")
+        seq = "↔".join(str(p) for p in positions)
+        self._var_valve_cycle_state.set(f"{seq} every {interval/60:.0f} min")
         self._set_status(
-            f"Valve cycling: {pos_a} ↔ {pos_b} every {interval/60:.0f} min"
+            f"Valve cycling: {seq} every {interval/60:.0f} min"
         )
 
     def _step_valve_cycle(self):
@@ -788,13 +795,13 @@ class Dashboard:
         now = time.time()
         if now < cycle["next"]:
             return
-        target = cycle["a"] if cycle["pos"] == "a" else cycle["b"]
-        cycle["pos"] = "b" if cycle["pos"] == "a" else "a"
+        target = cycle["positions"][cycle["idx"]]
+        cycle["idx"] = (cycle["idx"] + 1) % len(cycle["positions"])
         try:
             with self._lock:
                 self.valve.go(target, wait=True)
             cycle["next"] = now + cycle["interval"]
-            self._queue.put({"valve_cycle_state": (target, cycle["pos"])})
+            self._queue.put({"valve_cycle_state": (target, cycle["idx"])})
         except Exception as exc:
             self._valve_cycle = None
             self._valve_cycle_button.config(text="Cycle")
